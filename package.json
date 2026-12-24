@@ -18,7 +18,7 @@
     "dev:api": "npm run dev -w @emoji-movie-quiz/api",
     "dev:web": "npm run dev -w @emoji-movie-quiz/web",
     "lint": "eslint .",
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "typecheck": "npm run build:shared && npm run build:db && npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "db:generate": "npm run db:generate -w @emoji-movie-quiz/db",
     "db:migrate": "npm run db:migrate -w @emoji-movie-quiz/db",
@@ -29,6 +29,12 @@
     "eslint": "^9.18.0",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.22.0",
-    "vitest": "^3.0.4"
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.19.12": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
   }
 }

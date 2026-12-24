@@ -47,7 +47,13 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use(securityHeaders());
   app.use(
     cors({
-      origin: config.appOrigin,
+      origin(origin, callback) {
+        if (!origin || origin === config.appOrigin) {
+          callback(null, origin === config.appOrigin);
+          return;
+        }
+        callback(null, false);
+      },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "X-CSRF-Token"],
