@@ -11,6 +11,7 @@ import {
 import {
   ACCESS_COOKIE_NAME,
   CSRF_COOKIE_NAME,
+  OIDC_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   generateOpaqueToken,
   hashToken,
@@ -437,5 +438,205 @@ describe("Leaderboard caching", () => {
     expect(second.status).toBe(200);
     expect(second.headers["x-cache"]).toBe("HIT");
     expect(second.body.cache).toMatchObject({ status: "HIT", hits: 1, misses: 1 });
+  });
+
+  it("invalidates leaderboard cache when a game completes", async () => {
+    const store = new FakeAppStore();
+    store.seedPuzzles(12);
+    const cache = new InMemoryCacheClient();
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache
+    });
+
+    const auth = await seedAuthCookies(store, "user");
+
+    // Warm the cache: MISS -> HIT
+    const miss1 = await request(app).get("/api/leaderboard").set("Cookie", auth.cookieHeader);
+    expect(miss1.headers["x-cache"]).toBe("MISS");
+    const hit1 = await request(app).get("/api/leaderboard").set("Cookie", auth.cookieHeader);
+    expect(hit1.headers["x-cache"]).toBe("HIT");
+
+    // Play all 10 questions correctly to finish the game
+    const startRes = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+    const gameId = startRes.body.game.id as string;
+    const stored = await store.getGameWithQuestions(gameId);
+
+    for (let i = 0; i < stored!.questions.length; i += 1) {
+      const q = stored!.questions[i]!;
+      const guessRes = await request(app)
+        .post(`/api/games/${gameId}/guess`)
+        .set("Origin", APP_ORIGIN)
+        .set("Cookie", auth.cookieHeader)
+        .set("X-CSRF-Token", auth.csrfToken)
+        .send({ tmdbId: q.tmdbId });
+      expect(guessRes.status).toBe(200);
+
+      if (i < stored!.questions.length - 1) {
+        const nextRes = await request(app)
+          .post(`/api/games/${gameId}/next`)
+          .set("Origin", APP_ORIGIN)
+          .set("Cookie", auth.cookieHeader)
+          .set("X-CSRF-Token", auth.csrfToken);
+        expect(nextRes.status).toBe(200);
+      }
+    }
+
+    // Cache should be invalidated after completion -> MISS with the new score
+    const afterGame = await request(app)
+      .get("/api/leaderboard")
+      .set("Cookie", auth.cookieHeader);
+    expect(afterGame.headers["x-cache"]).toBe("MISS");
+    expect(afterGame.body.entries).toHaveLength(1);
+    expect(afterGame.body.entries[0].bestScore).toBeGreaterThan(0);
+  });
+});
+
+describe("Google OIDC flow & role assignment", () => {
+  it("initiates PKCE S256 flow and assigns admin role from ADMIN_EMAILS", async () => {
+    const store = new FakeAppStore();
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      googleClient: {
+        async exchangeCode() {
+          return { idToken: "mock-id-token" };
+        },
+        async verifyIdToken() {
+          return {
+            sub: "google-admin-123",
+            email: "admin@example.com",
+            name: "Admin Person",
+            pictureUrl: null,
+            emailVerified: true
+          };
+        }
+      }
+    });
+
+    const start = await request(app).get("/api/auth/google/start");
+    expect(start.status).toBe(302);
+    const redirectUrl = new URL(start.headers.location);
+    expect(redirectUrl.origin).toBe("https://accounts.google.com");
+    expect(redirectUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(redirectUrl.searchParams.get("code_challenge")).toBeTruthy();
+    const state = redirectUrl.searchParams.get("state")!;
+    const oidcCookie = extractCookie(start.headers["set-cookie"], OIDC_COOKIE_NAME);
+    expect(oidcCookie).toBeTruthy();
+
+    // Tampered state is rejected without issuing auth cookies
+    const badState = await request(app)
+      .get("/api/auth/google/callback?code=abc&state=wrong-state")
+      .set("Cookie", [`${OIDC_COOKIE_NAME}=${oidcCookie}`]);
+    expect(badState.status).toBe(302);
+    expect(badState.headers.location).toContain("error=oauth_invalid_state");
+    expect(extractCookie(badState.headers["set-cookie"], ACCESS_COOKIE_NAME)).toBeNull();
+
+    // Valid state completes login and sets HttpOnly SameSite=Lax cookies
+    const good = await request(app)
+      .get(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`)
+      .set("Cookie", [`${OIDC_COOKIE_NAME}=${oidcCookie}`]);
+    expect(good.status).toBe(302);
+    expect(good.headers.location).toBe(`${APP_ORIGIN}/`);
+
+    const setCookies = good.headers["set-cookie"] as unknown as string[];
+    const accessLine = setCookies.find((c) => c.startsWith(`${ACCESS_COOKIE_NAME}=`));
+    const refreshLine = setCookies.find((c) => c.startsWith(`${REFRESH_COOKIE_NAME}=`));
+    expect(accessLine).toContain("HttpOnly");
+    expect(accessLine).toContain("SameSite=Lax");
+    expect(refreshLine).toContain("HttpOnly");
+    expect(refreshLine).toContain("SameSite=Lax");
+
+    const accessToken = extractCookie(setCookies, ACCESS_COOKIE_NAME)!;
+    const me = await request(app)
+      .get("/api/auth/me")
+      .set("Cookie", [`${ACCESS_COOKIE_NAME}=${accessToken}`]);
+    expect(me.status).toBe(200);
+    expect(me.body.user.role).toBe("admin");
+  });
+});
+
+describe("Game failure, duplicate guess, and malformed JSON handling", () => {
+  it("rejects duplicate wrong guesses and reveals answer after 3 wrong tries", async () => {
+    const store = new FakeAppStore();
+    store.seedPuzzles(12);
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient()
+    });
+    const auth = await seedAuthCookies(store, "user");
+
+    const startRes = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+    const gameId = startRes.body.game.id as string;
+    const stored = await store.getGameWithQuestions(gameId);
+    const firstQuestion = stored!.questions[0]!;
+
+    const wrong1 = await request(app)
+      .post(`/api/games/${gameId}/guess`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .send({ tmdbId: 900001 });
+    expect(wrong1.status).toBe(200);
+    expect(wrong1.body.attemptsRemaining).toBe(2);
+
+    const dup = await request(app)
+      .post(`/api/games/${gameId}/guess`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .send({ tmdbId: 900001 });
+    expect(dup.status).toBe(400);
+
+    const wrong2 = await request(app)
+      .post(`/api/games/${gameId}/guess`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .send({ tmdbId: 900002 });
+    expect(wrong2.body.attemptsRemaining).toBe(1);
+    expect(wrong2.body.answer).toBeUndefined();
+
+    const wrong3 = await request(app)
+      .post(`/api/games/${gameId}/guess`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .send({ tmdbId: 900003 });
+    expect(wrong3.body.questionStatus).toBe("failed");
+    expect(wrong3.body.scoreAwarded).toBe(0);
+    expect(wrong3.body.answer.tmdbId).toBe(firstQuestion.tmdbId);
+  });
+
+  it("returns 400 for malformed JSON bodies", async () => {
+    const store = new FakeAppStore();
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient()
+    });
+    const auth = await seedAuthCookies(store, "user");
+
+    const res = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .set("Content-Type", "application/json")
+      .send("{not valid json");
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/Invalid JSON/i);
   });
 });

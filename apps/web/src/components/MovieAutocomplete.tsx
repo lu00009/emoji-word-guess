@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MovieOption } from "@emoji-movie-quiz/shared";
 import { apiRequest } from "../lib/api.js";
 
@@ -17,11 +17,37 @@ export function MovieAutocomplete({
   placeholder = "Search a movie title…",
   resetKey
 }: MovieAutocompleteProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MovieOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        !containerRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     setQuery("");
@@ -77,7 +103,7 @@ export function MovieAutocomplete({
   };
 
   return (
-    <div className="autocomplete">
+    <div className="autocomplete" ref={containerRef}>
       <input
         type="text"
         className="input"

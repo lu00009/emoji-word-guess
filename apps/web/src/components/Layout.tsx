@@ -79,6 +79,7 @@ export function Layout({
 
       <footer className="footer" id="about">
         <div className="tmdb-attribution">
+          <strong>About</strong>
           <TmdbLogo />
           <span>
             This product uses the TMDB API but is not endorsed or certified by

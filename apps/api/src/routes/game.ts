@@ -410,6 +410,11 @@ export function createGameRouter(params: {
     }
 
     const nextQuestion = data.questions[nextIndex]!;
+    if (nextQuestion.status !== "pending") {
+      res.json(serializeGameState(data, now));
+      return;
+    }
+
     const expiresAt = new Date(
       now.getTime() + GAME_CONSTANTS.SECONDS_PER_QUESTION * 1000
     );

@@ -190,6 +190,12 @@ export function createAuthRouter(params: {
     };
 
     try {
+      if (typeof req.query.error === "string") {
+        clearOidcCookie();
+        res.redirect(302, `${config.appOrigin}/login?error=oauth_cancelled`);
+        return;
+      }
+
       const code = typeof req.query.code === "string" ? req.query.code : "";
       const state = typeof req.query.state === "string" ? req.query.state : "";
       const oidcToken = req.cookies?.[OIDC_COOKIE_NAME];

@@ -15,8 +15,17 @@ export function createMoviesRouter(params: { tmdb: TmdbService }): Router {
         return;
       }
 
-      const results = await params.tmdb.searchMovies(parsed.data.q);
-      res.json({ results });
+      try {
+        const results = await params.tmdb.searchMovies(parsed.data.q);
+        res.json({ results });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "TMDB lookup failed";
+        if (message.includes("not configured")) {
+          res.status(503).json({ error: message });
+          return;
+        }
+        res.status(502).json({ error: "Movie search service is temporarily unavailable" });
+      }
     })
   );
 

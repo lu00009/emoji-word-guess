@@ -51,6 +51,7 @@ Solo web game where players guess well-known films from emoji clues. Built with 
 5. **Run checks (same as CI):**
    ```bash
    npm run lint
+   npm run typecheck
    npm run build
    npm test
    npm audit --audit-level=high

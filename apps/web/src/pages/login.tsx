@@ -2,6 +2,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../lib/auth.js";
 
 const ERROR_MESSAGES: Record<string, string> = {
+  oauth_cancelled: "Google sign-in was cancelled. Please try again when ready.",
   oauth_missing_params: "Google sign-in was cancelled or missing required parameters.",
   oauth_invalid_state: "Invalid sign-in state detected. Please try again.",
   oauth_failed: "Could not verify your Google account. Please try again."
