@@ -5,6 +5,7 @@ import { createDb } from "@emoji-movie-quiz/db";
 import { loadEnvConfig, type EnvConfig } from "./config.js";
 import { requireAuth } from "./middleware/auth.js";
 import { csrfProtection, ensureCsrfCookie } from "./middleware/csrf.js";
+import { rateLimit } from "./middleware/rateLimit.js";
 import { requireRole } from "./middleware/roles.js";
 import { securityHeaders } from "./middleware/security.js";
 import { createAdminRouter } from "./routes/admin.js";
@@ -23,6 +24,8 @@ export interface AppDependencies {
   tmdb?: TmdbService;
   googleClient?: GoogleOidcClient;
   now?: () => Date;
+  rateLimitAuthMax?: number;
+  rateLimitSearchMax?: number;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -65,15 +68,41 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use(ensureCsrfCookie(config.cookieSecure));
   app.use(csrfProtection(config.appOrigin));
 
-  app.get("/api/health", (_req, res) => {
-    res.json({
-      status: "ok",
-      service: "emoji-movie-quiz-api"
+  app.get("/api/health", async (_req, res) => {
+    const checks: { db: "ok" | "error"; cache: "ok" | "error" } = {
+      db: "ok",
+      cache: "ok"
+    };
+
+    try {
+      await getStore().checkHealth();
+    } catch {
+      checks.db = "error";
+    }
+
+    try {
+      await cache.ping();
+    } catch {
+      checks.cache = "error";
+    }
+
+    const healthy = checks.db === "ok" && checks.cache === "ok";
+    res.status(healthy ? 200 : 503).json({
+      status: healthy ? "ok" : "degraded",
+      service: "emoji-movie-quiz-api",
+      checks
     });
   });
 
   app.use(
     "/api/auth",
+    rateLimit({
+      cache,
+      prefix: "auth",
+      maxRequests: deps.rateLimitAuthMax ?? 240,
+      windowSeconds: 60,
+      skip: (req) => req.path === "/csrf" || req.path === "/me"
+    }),
     createAuthRouter({
       config,
       getStore,
@@ -87,6 +116,7 @@ export function createApp(deps: AppDependencies = {}): Express {
     createGameRouter({
       getStore,
       cache,
+      tmdb,
       now: deps.now
     })
   );
@@ -103,14 +133,20 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use(
     "/api/movies",
     requireAuth(config.accessTokenSecret),
-    createMoviesRouter({ tmdb })
+    rateLimit({
+      cache,
+      prefix: "movies-search",
+      maxRequests: deps.rateLimitSearchMax ?? 60,
+      windowSeconds: 60
+    }),
+    createMoviesRouter({ tmdb, cache })
   );
 
   app.use(
     "/api/admin",
     requireAuth(config.accessTokenSecret),
     requireRole("admin"),
-    createAdminRouter({ getStore })
+    createAdminRouter({ getStore, cache, tmdb })
   );
 
   app.use("/api/*", (_req, res) => {

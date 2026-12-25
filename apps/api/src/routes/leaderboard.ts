@@ -26,8 +26,10 @@ export function createLeaderboardRouter(params: {
       const cached = await cache.get<LeaderboardEntry[]>(LEADERBOARD_CACHE_KEY);
 
       if (cached) {
-        const hits = await cache.incr(LEADERBOARD_HITS_KEY);
-        const misses = await cache.getNumber(LEADERBOARD_MISSES_KEY);
+        const [hits, misses] = await Promise.all([
+          cache.incr(LEADERBOARD_HITS_KEY),
+          cache.getNumber(LEADERBOARD_MISSES_KEY)
+        ]);
         res.setHeader("X-Cache", "HIT");
         const payload: LeaderboardResponse = {
           entries: cached,
@@ -44,13 +46,15 @@ export function createLeaderboardRouter(params: {
 
       const store = getStore();
       const entries = await store.getLeaderboard(25);
-      await cache.set(
-        LEADERBOARD_CACHE_KEY,
-        entries,
-        GAME_CONSTANTS.LEADERBOARD_CACHE_TTL_SECONDS
-      );
-      const misses = await cache.incr(LEADERBOARD_MISSES_KEY);
-      const hits = await cache.getNumber(LEADERBOARD_HITS_KEY);
+      const [, misses, hits] = await Promise.all([
+        cache.set(
+          LEADERBOARD_CACHE_KEY,
+          entries,
+          GAME_CONSTANTS.LEADERBOARD_CACHE_TTL_SECONDS
+        ),
+        cache.incr(LEADERBOARD_MISSES_KEY),
+        cache.getNumber(LEADERBOARD_HITS_KEY)
+      ]);
 
       res.setHeader("X-Cache", "MISS");
       const payload: LeaderboardResponse = {

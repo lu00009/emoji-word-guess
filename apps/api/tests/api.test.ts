@@ -281,7 +281,7 @@ describe("Game integrity & no answer leak", () => {
     expect(duplicate.status).toBe(409);
   });
 
-  it("times out an expired puzzle on the server with 0 points", async () => {
+  it("does not time out at 31s under the 180s game timer, and times out remaining puzzles at 181s", async () => {
     let currentTime = new Date("2026-01-01T12:00:00.000Z");
     const store = new FakeAppStore();
     store.seedPuzzles(12);
@@ -303,8 +303,17 @@ describe("Game integrity & no answer leak", () => {
     const stored = await store.getGameWithQuestions(gameId);
     const firstQuestion = stored!.questions[0]!;
 
-    // Jump past 30s
+    // At +31s, the 180s shared game timer still has 149s left
     currentTime = new Date("2026-01-01T12:00:31.000Z");
+    const midState = await request(app)
+      .get(`/api/games/${gameId}`)
+      .set("Cookie", auth.cookieHeader);
+    expect(midState.status).toBe(200);
+    expect(midState.body.game.status).toBe("in_progress");
+    expect(midState.body.game.remainingSeconds).toBe(149);
+
+    // Jump past 180s total active play
+    currentTime = new Date("2026-01-01T12:03:01.000Z");
 
     const lateGuess = await request(app)
       .post(`/api/games/${gameId}/guess`)
@@ -317,7 +326,20 @@ describe("Game integrity & no answer leak", () => {
     expect(lateGuess.body.correct).toBe(false);
     expect(lateGuess.body.questionStatus).toBe("timeout");
     expect(lateGuess.body.scoreAwarded).toBe(0);
+    expect(lateGuess.body.gameCompleted).toBe(true);
+    expect(lateGuess.body.gameRemainingSeconds).toBe(0);
     expect(lateGuess.body.answer.tmdbId).toBe(firstQuestion.tmdbId);
+    expect(lateGuess.body.answer.posterPath).toBeTruthy();
+
+    // All unresolved questions should also have poster paths populated for Results
+    const afterTimeout = await request(app)
+      .get(`/api/games/${gameId}`)
+      .set("Cookie", auth.cookieHeader);
+    expect(afterTimeout.status).toBe(200);
+    for (const q of afterTimeout.body.questions) {
+      expect(q.status).toBe("timeout");
+      expect(q.answer.posterPath).toBeTruthy();
+    }
   });
 });
 
@@ -638,5 +660,439 @@ describe("Game failure, duplicate guess, and malformed JSON handling", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/Invalid JSON/i);
+  });
+});
+
+describe("Shared 180s active-play timer, skip, hints, and poster reveal", () => {
+  it("pauses the 180s timer during reveal, exposes puzzle hints, and supports immediate skip", async () => {
+    let currentTime = new Date("2026-01-01T12:00:00.000Z");
+    const store = new FakeAppStore();
+    for (let i = 1; i <= 10; i += 1) {
+      await store.createPuzzle(
+        {
+          emojis: `🎬${i}`,
+          tmdbId: 2000 + i,
+          title: `Franchise Film ${i}`,
+          year: 2000 + i,
+          posterPath: null,
+          hint: `Part ${i} (200${i})`,
+          active: true
+        },
+        "admin-seed"
+      );
+    }
+
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      tmdb: {
+        async searchMovies() {
+          return [];
+        },
+        async getMoviePoster(tmdbId) {
+          return `/fallback-${tmdbId}.jpg`;
+        }
+      },
+      now: () => currentTime
+    });
+
+    const auth = await seedAuthCookies(store, "user");
+    const startRes = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+
+    expect(startRes.status).toBe(201);
+    expect(startRes.body.game.remainingSeconds).toBe(180);
+    expect(startRes.body.game.timerRunning).toBe(true);
+    expect(startRes.body.currentQuestion.hint).toMatch(/^Part \d+/);
+
+    const gameId = startRes.body.game.id as string;
+    const stored = await store.getGameWithQuestions(gameId);
+    const q0 = stored!.questions[0]!;
+
+    // Solve puzzle 0 after 10s -> 170s remaining on game timer, paused during reveal
+    currentTime = new Date("2026-01-01T12:00:10.000Z");
+    const guessRes = await request(app)
+      .post(`/api/games/${gameId}/guess`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken)
+      .send({ tmdbId: q0.tmdbId });
+
+    expect(guessRes.status).toBe(200);
+    expect(guessRes.body.correct).toBe(true);
+    expect(guessRes.body.scoreAwarded).toBe(160);
+    expect(guessRes.body.gameRemainingSeconds).toBe(170);
+    expect(guessRes.body.answer.posterPath).toBe(`/fallback-${q0.tmdbId}.jpg`);
+
+    // 20s passes while paused on reveal card -> remainingSeconds must stay 170 on next
+    currentTime = new Date("2026-01-01T12:00:30.000Z");
+    const nextRes = await request(app)
+      .post(`/api/games/${gameId}/next`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+
+    expect(nextRes.status).toBe(200);
+    expect(nextRes.body.currentQuestion.index).toBe(1);
+    expect(nextRes.body.game.remainingSeconds).toBe(170);
+    expect(nextRes.body.game.timerRunning).toBe(true);
+
+    // Spend 5s on puzzle 1 then skip -> immediately advances to puzzle 2 with 165s left
+    currentTime = new Date("2026-01-01T12:00:35.000Z");
+    const skipRes = await request(app)
+      .post(`/api/games/${gameId}/skip`)
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+
+    expect(skipRes.status).toBe(200);
+    expect(skipRes.body.currentQuestion.index).toBe(2);
+    expect(skipRes.body.game.remainingSeconds).toBe(165);
+    expect(skipRes.body.game.timerRunning).toBe(true);
+    expect(skipRes.body.questions[1].status).toBe("skipped");
+    expect(skipRes.body.questions[1].scoreAwarded).toBe(0);
+    expect(skipRes.body.questions[1].answer.tmdbId).toBe(stored!.questions[1]!.tmdbId);
+  });
+});
+
+describe("Admin TMDB discover, bulk import, rate limiting, and health checks", () => {
+  it("discovers popular TMDB movies, flags existing ones, and bulk-imports selected rows", async () => {
+    const store = new FakeAppStore();
+    const adminAuth = await seedAuthCookies(store, "admin");
+    await store.createPuzzle(
+      { emojis: "🚢🧊", tmdbId: 597, title: "Titanic", year: 1997, active: true },
+      adminAuth.userId
+    );
+
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      tmdb: {
+        async searchMovies() {
+          return [];
+        },
+        async discoverPopularMovies() {
+          return [
+            {
+              tmdbId: 597,
+              title: "Titanic",
+              year: "1997",
+              posterPath: "/titanic.jpg",
+              overview: "Ship"
+            },
+            {
+              tmdbId: 155,
+              title: "The Dark Knight",
+              year: "2008",
+              posterPath: "/tdk.jpg",
+              overview: "Batman"
+            }
+          ];
+        }
+      }
+    });
+
+    const userAuth = await seedAuthCookies(store, "user");
+    const forbidden = await request(app)
+      .get("/api/admin/tmdb/discover")
+      .set("Cookie", userAuth.cookieHeader);
+    expect(forbidden.status).toBe(403);
+
+    const discoverRes = await request(app)
+      .get("/api/admin/tmdb/discover?page=1")
+      .set("Cookie", adminAuth.cookieHeader);
+    expect(discoverRes.status).toBe(200);
+    expect(discoverRes.body.results).toHaveLength(2);
+    expect(discoverRes.body.results[0]).toMatchObject({ tmdbId: 597, alreadyAdded: true });
+    expect(discoverRes.body.results[1]).toMatchObject({ tmdbId: 155, alreadyAdded: false });
+
+    const bulkRes = await request(app)
+      .post("/api/admin/puzzles/bulk")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", adminAuth.cookieHeader)
+      .set("X-CSRF-Token", adminAuth.csrfToken)
+      .send({
+        puzzles: [
+          { emojis: "🚢🧊", tmdbId: 597, title: "Titanic", year: 1997 },
+          {
+            emojis: "🦇🃏🌃",
+            tmdbId: 155,
+            title: "The Dark Knight",
+            year: 2008,
+            posterPath: "/tdk.jpg"
+          }
+        ]
+      });
+
+    expect(bulkRes.status).toBe(201);
+    expect(bulkRes.body.createdCount).toBe(1);
+    expect(bulkRes.body.puzzles[0].tmdbId).toBe(155);
+  });
+
+  it("rate limits movie search and reports DB/cache checks on /api/health", async () => {
+    const store = new FakeAppStore();
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      tmdb: {
+        async searchMovies() {
+          return [{ tmdbId: 597, title: "Titanic", year: "1997", posterPath: null }];
+        }
+      },
+      rateLimitSearchMax: 2
+    });
+
+    const health = await request(app).get("/api/health");
+    expect(health.status).toBe(200);
+    expect(health.body.checks).toEqual({ db: "ok", cache: "ok" });
+
+    const auth = await seedAuthCookies(store, "user");
+    const r1 = await request(app).get("/api/movies/search?q=ti").set("Cookie", auth.cookieHeader);
+    const r2 = await request(app).get("/api/movies/search?q=ti").set("Cookie", auth.cookieHeader);
+    const r3 = await request(app).get("/api/movies/search?q=ti").set("Cookie", auth.cookieHeader);
+
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(429);
+  });
+});
+
+describe("Normalized title matching for same-name remakes and genre visibility", () => {
+  it("accepts a same-title remake when no hint is set, enforces strict TMDB ID when hint is set, and exposes genre", async () => {
+    const store = new FakeAppStore();
+    // 9 unhinted Lion King-like puzzles + 1 hinted Toy Story-like puzzle
+    await store.createPuzzle(
+      {
+        emojis: "🦁👑🌅🐗",
+        tmdbId: 8587,
+        title: "The Lion King",
+        year: 1994,
+        posterPath: "/lion-1994.jpg",
+        hint: null,
+        genre: "Animation",
+        active: true
+      },
+      "admin"
+    );
+    for (let i = 1; i <= 9; i += 1) {
+      await store.createPuzzle(
+        {
+          emojis: `🤠${i}`,
+          tmdbId: 5000 + i,
+          title: `Toy Story ${i}`,
+          year: 1995 + i,
+          posterPath: `/ts-${i}.jpg`,
+          hint: `Part ${i}`,
+          genre: "Animation",
+          active: true
+        },
+        "admin"
+      );
+    }
+
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      tmdb: {
+        async searchMovies() {
+          return [];
+        },
+        async getMovieTitles(tmdbId) {
+          if (tmdbId === 420818) {
+            // 2019 remake of The Lion King
+            return { title: "The Lion King", originalTitle: "The Lion King" };
+          }
+          if (tmdbId === 999001) {
+            // A different sequel title
+            return { title: "Toy Story 1 Part 2", originalTitle: "Toy Story 1 Part 2" };
+          }
+          return null;
+        }
+      }
+    });
+
+    const auth = await seedAuthCookies(store, "user");
+    const startRes = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+
+    expect(startRes.status).toBe(201);
+    expect(startRes.body.currentQuestion.genre).toBe("Animation");
+
+    const gameId = startRes.body.game.id as string;
+    const stored = await store.getGameWithQuestions(gameId);
+
+    // Advance via skip until we hit the unhinted Lion King (tmdbId 8587) vs a hinted puzzle
+    let safety = 0;
+    while (safety < 10) {
+      safety += 1;
+      const currentState = await request(app)
+        .get(`/api/games/${gameId}`)
+        .set("Cookie", auth.cookieHeader);
+      const qIdx = currentState.body.currentQuestion.index as number;
+      const currentStored = stored!.questions[qIdx]!;
+
+      if (currentStored.tmdbId === 8587) {
+        // Guessing 2019 remake ID 420818 should match because hint is null and title normalizes identically
+        const remakeGuess = await request(app)
+          .post(`/api/games/${gameId}/guess`)
+          .set("Origin", APP_ORIGIN)
+          .set("Cookie", auth.cookieHeader)
+          .set("X-CSRF-Token", auth.csrfToken)
+          .send({ tmdbId: 420818 });
+        expect(remakeGuess.status).toBe(200);
+        expect(remakeGuess.body.correct).toBe(true);
+        break;
+      }
+
+      // On a hinted puzzle, mismatched tmdbId 999001 must stay incorrect
+      if (currentStored.hint) {
+        const wrongPartGuess = await request(app)
+          .post(`/api/games/${gameId}/guess`)
+          .set("Origin", APP_ORIGIN)
+          .set("Cookie", auth.cookieHeader)
+          .set("X-CSRF-Token", auth.csrfToken)
+          .send({ tmdbId: 999001 });
+        expect(wrongPartGuess.status).toBe(200);
+        expect(wrongPartGuess.body.correct).toBe(false);
+      }
+
+      await request(app)
+        .post(`/api/games/${gameId}/skip`)
+        .set("Origin", APP_ORIGIN)
+        .set("Cookie", auth.cookieHeader)
+        .set("X-CSRF-Token", auth.csrfToken);
+    }
+  });
+});
+
+describe("Performance caching and auth rate-limit scoping", () => {
+  it("caches TMDB search results in Redis across case/whitespace variants", async () => {
+    const store = new FakeAppStore();
+    let searchCalls = 0;
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      tmdb: {
+        async searchMovies(query) {
+          searchCalls += 1;
+          return [{ tmdbId: 27205, title: query.trim(), year: "2010", posterPath: "/inc.jpg" }];
+        }
+      }
+    });
+
+    const auth = await seedAuthCookies(store, "user");
+
+    const first = await request(app)
+      .get("/api/movies/search?q=Inception")
+      .set("Cookie", auth.cookieHeader);
+    expect(first.status).toBe(200);
+    expect(first.headers["x-cache"]).toBe("MISS");
+    expect(searchCalls).toBe(1);
+
+    const second = await request(app)
+      .get("/api/movies/search?q=%20inception%20")
+      .set("Cookie", auth.cookieHeader);
+    expect(second.status).toBe(200);
+    expect(second.headers["x-cache"]).toBe("HIT");
+    expect(second.body.results).toEqual(first.body.results);
+    expect(searchCalls).toBe(1);
+  });
+
+  it("caches active puzzles across game starts and invalidates on admin puzzle changes", async () => {
+    const store = new FakeAppStore();
+    store.seedPuzzles(12);
+    let listActiveCalls = 0;
+    const origListActive = store.listActivePuzzles.bind(store);
+    store.listActivePuzzles = async () => {
+      listActiveCalls += 1;
+      return origListActive();
+    };
+
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient()
+    });
+
+    const userAuth = await seedAuthCookies(store, "user");
+    const adminAuth = await seedAuthCookies(store, "admin");
+
+    const g1 = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", userAuth.cookieHeader)
+      .set("X-CSRF-Token", userAuth.csrfToken);
+    expect(g1.status).toBe(201);
+    expect(listActiveCalls).toBe(1);
+
+    const g2 = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", userAuth.cookieHeader)
+      .set("X-CSRF-Token", userAuth.csrfToken);
+    expect(g2.status).toBe(201);
+    expect(listActiveCalls).toBe(1);
+
+    // Admin adds a new puzzle -> invalidates active puzzle cache
+    const created = await request(app)
+      .post("/api/admin/puzzles")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", adminAuth.cookieHeader)
+      .set("X-CSRF-Token", adminAuth.csrfToken)
+      .send({ emojis: "🦁👑", tmdbId: 8587, title: "The Lion King", year: 1994 });
+    expect(created.status).toBe(201);
+
+    const g3 = await request(app)
+      .post("/api/games")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", userAuth.cookieHeader)
+      .set("X-CSRF-Token", userAuth.csrfToken);
+    expect(g3.status).toBe(201);
+    expect(listActiveCalls).toBe(2);
+  });
+
+  it("exempts /api/auth/me and /api/auth/csrf from the strict auth rate limit", async () => {
+    const store = new FakeAppStore();
+    const app = createApp({
+      config: makeConfig(),
+      store,
+      cache: new InMemoryCacheClient(),
+      rateLimitAuthMax: 1
+    });
+
+    const auth = await seedAuthCookies(store, "user");
+
+    // Repeated /csrf and /me calls must never hit 429
+    for (let i = 0; i < 4; i += 1) {
+      const csrf = await request(app).get("/api/auth/csrf");
+      const me = await request(app).get("/api/auth/me").set("Cookie", auth.cookieHeader);
+      expect(csrf.status).toBe(200);
+      expect(me.status).toBe(200);
+    }
+
+    // Mutating/OAuth auth endpoints like /refresh are still rate limited
+    const r1 = await request(app)
+      .post("/api/auth/refresh")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+    const r2 = await request(app)
+      .post("/api/auth/refresh")
+      .set("Origin", APP_ORIGIN)
+      .set("Cookie", auth.cookieHeader)
+      .set("X-CSRF-Token", auth.csrfToken);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(429);
   });
 });

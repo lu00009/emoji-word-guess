@@ -1,9 +1,15 @@
 import { Router } from "express";
-import { MovieSearchQuerySchema } from "@emoji-movie-quiz/shared";
+import { MovieSearchQuerySchema, type MovieOption } from "@emoji-movie-quiz/shared";
 import { asyncHandler } from "../middleware/async.js";
+import type { CacheClient } from "../services/cache.js";
 import type { TmdbService } from "../services/tmdb.js";
 
-export function createMoviesRouter(params: { tmdb: TmdbService }): Router {
+const TMDB_SEARCH_TTL_SECONDS = 30 * 60;
+
+export function createMoviesRouter(params: {
+  tmdb: TmdbService;
+  cache?: CacheClient;
+}): Router {
   const router = Router();
 
   router.get(
@@ -15,8 +21,32 @@ export function createMoviesRouter(params: { tmdb: TmdbService }): Router {
         return;
       }
 
+      const normalizedQuery = parsed.data.q.trim().toLowerCase().replace(/\s+/g, " ");
+      const cacheKey = `tmdb:search:${normalizedQuery}`;
+
+      if (params.cache) {
+        try {
+          const cached = await params.cache.get<MovieOption[]>(cacheKey);
+          if (cached) {
+            res.setHeader("X-Cache", "HIT");
+            res.json({ results: cached });
+            return;
+          }
+        } catch {
+          // Fail open on cache error
+        }
+      }
+
       try {
         const results = await params.tmdb.searchMovies(parsed.data.q);
+        if (params.cache) {
+          try {
+            await params.cache.set(cacheKey, results, TMDB_SEARCH_TTL_SECONDS);
+          } catch {
+            // Non-blocking cache write
+          }
+        }
+        res.setHeader("X-Cache", "MISS");
         res.json({ results });
       } catch (error) {
         const message = error instanceof Error ? error.message : "TMDB lookup failed";

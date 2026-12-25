@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AdminPuzzle,
-  AuthUser,
-  LeaderboardEntry,
-  PuzzleAdminCreate,
-  PuzzleAdminUpdate,
-  UserRole
+import {
+  GAME_CONSTANTS,
+  type AdminPuzzle,
+  type AuthUser,
+  type LeaderboardEntry,
+  type PuzzleAdminCreate,
+  type PuzzleAdminUpdate,
+  type UserRole
 } from "@emoji-movie-quiz/shared";
 import type {
   AppStore,
@@ -22,6 +23,10 @@ export class FakeAppStore implements AppStore {
   public games = new Map<string, StoredGame>();
   public questions = new Map<string, StoredGameQuestion>();
 
+  async checkHealth(): Promise<void> {
+    // In-memory store is always ready
+  }
+
   seedPuzzles(count = 12): void {
     for (let i = 1; i <= count; i += 1) {
       const id = randomUUID();
@@ -32,6 +37,9 @@ export class FakeAppStore implements AppStore {
         tmdbId: 1000 + i,
         title: `Secret Film ${i}`,
         year: 2000 + i,
+        posterPath: `/poster-${i}.jpg`,
+        hint: null,
+        genre: "Drama",
         active: true,
         createdAt: now,
         updatedAt: now
@@ -152,6 +160,9 @@ export class FakeAppStore implements AppStore {
       tmdbId: input.tmdbId,
       title: input.title,
       year: input.year ?? null,
+      posterPath: input.posterPath || null,
+      hint: input.hint || null,
+      genre: input.genre || null,
       active: input.active ?? true,
       createdAt: now,
       updatedAt: now
@@ -160,12 +171,27 @@ export class FakeAppStore implements AppStore {
     return puzzle;
   }
 
+  async createPuzzlesBulk(inputs: PuzzleAdminCreate[], createdBy: string): Promise<AdminPuzzle[]> {
+    const created: AdminPuzzle[] = [];
+    for (const input of inputs) {
+      const duplicate = [...this.puzzles.values()].some((p) => p.tmdbId === input.tmdbId);
+      if (!duplicate) {
+        created.push(await this.createPuzzle(input, createdBy));
+      }
+    }
+    return created;
+  }
+
   async updatePuzzle(id: string, input: PuzzleAdminUpdate): Promise<AdminPuzzle | null> {
     const existing = this.puzzles.get(id);
     if (!existing) return null;
     const updated: AdminPuzzle = {
       ...existing,
       ...input,
+      posterPath:
+        input.posterPath !== undefined ? input.posterPath || null : existing.posterPath,
+      hint: input.hint !== undefined ? input.hint || null : existing.hint,
+      genre: input.genre !== undefined ? input.genre || null : existing.genre,
       updatedAt: new Date().toISOString()
     };
     this.puzzles.set(id, updated);
@@ -188,6 +214,8 @@ export class FakeAppStore implements AppStore {
       status: "in_progress",
       totalScore: 0,
       currentIndex: 0,
+      remainingMs: GAME_CONSTANTS.GAME_DURATION_SECONDS * 1000,
+      timerStartedAt: firstStartedAt,
       startedAt: firstStartedAt,
       completedAt: null
     };
@@ -203,6 +231,9 @@ export class FakeAppStore implements AppStore {
         tmdbId: puzzle.tmdbId,
         title: puzzle.title,
         year: puzzle.year,
+        posterPath: puzzle.posterPath ?? null,
+        hint: puzzle.hint ?? null,
+        genre: puzzle.genre ?? null,
         attemptsUsed: 0,
         status: index === 0 ? "active" : "pending",
         startedAt: index === 0 ? firstStartedAt : null,
@@ -238,6 +269,7 @@ export class FakeAppStore implements AppStore {
   async updateGameQuestion(
     questionId: string,
     patch: Partial<{
+      posterPath: string | null;
       attemptsUsed: number;
       status: StoredGameQuestion["status"];
       startedAt: Date | null;
@@ -260,6 +292,8 @@ export class FakeAppStore implements AppStore {
       status: StoredGame["status"];
       totalScore: number;
       currentIndex: number;
+      remainingMs: number;
+      timerStartedAt: Date | null;
       completedAt: Date | null;
     }>
   ): Promise<StoredGame> {

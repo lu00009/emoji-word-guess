@@ -3,6 +3,7 @@ import { Redis } from "@upstash/redis";
 export const LEADERBOARD_CACHE_KEY = "leaderboard:top";
 export const LEADERBOARD_HITS_KEY = "cache:leaderboard:hits";
 export const LEADERBOARD_MISSES_KEY = "cache:leaderboard:misses";
+export const ACTIVE_PUZZLES_CACHE_KEY = "puzzles:active";
 
 export interface CacheClient {
   get<T>(key: string): Promise<T | null>;
@@ -10,6 +11,8 @@ export interface CacheClient {
   del(key: string): Promise<void>;
   incr(key: string): Promise<number>;
   getNumber(key: string): Promise<number>;
+  incrWithWindow(key: string, windowSeconds: number): Promise<number>;
+  ping(): Promise<void>;
 }
 
 export class UpstashCacheClient implements CacheClient {
@@ -41,11 +44,25 @@ export class UpstashCacheClient implements CacheClient {
     const parsed = Number(raw ?? 0);
     return Number.isFinite(parsed) ? parsed : 0;
   }
+
+  async incrWithWindow(key: string, windowSeconds: number): Promise<number> {
+    const [count] = await this.redis
+      .multi()
+      .incr(key)
+      .expire(key, windowSeconds, "NX")
+      .exec<[number, number]>();
+    return count;
+  }
+
+  async ping(): Promise<void> {
+    await this.redis.ping();
+  }
 }
 
 export class InMemoryCacheClient implements CacheClient {
   private readonly store = new Map<string, { value: unknown; expiresAt: number | null }>();
   private readonly counters = new Map<string, number>();
+  private readonly windows = new Map<string, { count: number; expiresAt: number }>();
 
   async get<T>(key: string): Promise<T | null> {
     const entry = this.store.get(key);
@@ -78,6 +95,21 @@ export class InMemoryCacheClient implements CacheClient {
 
   async getNumber(key: string): Promise<number> {
     return this.counters.get(key) ?? 0;
+  }
+
+  async incrWithWindow(key: string, windowSeconds: number): Promise<number> {
+    const now = Date.now();
+    const existing = this.windows.get(key);
+    if (!existing || now >= existing.expiresAt) {
+      this.windows.set(key, { count: 1, expiresAt: now + windowSeconds * 1000 });
+      return 1;
+    }
+    existing.count += 1;
+    return existing.count;
+  }
+
+  async ping(): Promise<void> {
+    // In-memory cache is always ready
   }
 }
 

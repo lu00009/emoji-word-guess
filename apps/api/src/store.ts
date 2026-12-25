@@ -7,13 +7,15 @@ import {
   users,
   type Database
 } from "@emoji-movie-quiz/db";
-import type {
-  AdminPuzzle,
-  AuthUser,
-  LeaderboardEntry,
-  PuzzleAdminCreate,
-  PuzzleAdminUpdate,
-  UserRole
+import {
+  GAME_CONSTANTS,
+  type AdminPuzzle,
+  type AuthUser,
+  type LeaderboardEntry,
+  type PuzzleAdminCreate,
+  type PuzzleAdminUpdate,
+  type QuestionStatus,
+  type UserRole
 } from "@emoji-movie-quiz/shared";
 
 export interface StoredRefreshToken {
@@ -32,6 +34,8 @@ export interface StoredGame {
   status: "in_progress" | "completed";
   totalScore: number;
   currentIndex: number;
+  remainingMs: number;
+  timerStartedAt: Date | null;
   startedAt: Date;
   completedAt: Date | null;
 }
@@ -45,8 +49,11 @@ export interface StoredGameQuestion {
   tmdbId: number;
   title: string;
   year: number | null;
+  posterPath: string | null;
+  hint: string | null;
+  genre: string | null;
   attemptsUsed: number;
-  status: "pending" | "active" | "solved" | "failed" | "timeout";
+  status: "pending" | QuestionStatus;
   startedAt: Date | null;
   expiresAt: Date | null;
   answeredAt: Date | null;
@@ -60,6 +67,7 @@ export interface GameWithQuestions {
 }
 
 export interface AppStore {
+  checkHealth(): Promise<void>;
   upsertUserFromGoogle(input: {
     googleSub: string;
     email: string;
@@ -82,6 +90,7 @@ export interface AppStore {
   listActivePuzzles(): Promise<AdminPuzzle[]>;
   listAllPuzzles(): Promise<AdminPuzzle[]>;
   createPuzzle(input: PuzzleAdminCreate, createdBy: string): Promise<AdminPuzzle>;
+  createPuzzlesBulk(inputs: PuzzleAdminCreate[], createdBy: string): Promise<AdminPuzzle[]>;
   updatePuzzle(id: string, input: PuzzleAdminUpdate): Promise<AdminPuzzle | null>;
   deletePuzzle(id: string): Promise<boolean>;
 
@@ -96,6 +105,7 @@ export interface AppStore {
   updateGameQuestion(
     questionId: string,
     patch: Partial<{
+      posterPath: string | null;
       attemptsUsed: number;
       status: StoredGameQuestion["status"];
       startedAt: Date | null;
@@ -111,6 +121,8 @@ export interface AppStore {
       status: StoredGame["status"];
       totalScore: number;
       currentIndex: number;
+      remainingMs: number;
+      timerStartedAt: Date | null;
       completedAt: Date | null;
     }>
   ): Promise<StoredGame>;
@@ -125,6 +137,9 @@ function mapAdminPuzzle(row: typeof puzzles.$inferSelect): AdminPuzzle {
     tmdbId: row.tmdbId,
     title: row.title,
     year: row.year ?? null,
+    posterPath: row.posterPath ?? null,
+    hint: row.hint ?? null,
+    genre: row.genre ?? null,
     active: row.active,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
@@ -143,6 +158,10 @@ function mapUser(row: typeof users.$inferSelect): AuthUser {
 
 export class DrizzleAppStore implements AppStore {
   constructor(private readonly db: Database) {}
+
+  async checkHealth(): Promise<void> {
+    await this.db.execute(sql`SELECT 1`);
+  }
 
   async upsertUserFromGoogle(input: {
     googleSub: string;
@@ -259,6 +278,9 @@ export class DrizzleAppStore implements AppStore {
         tmdbId: input.tmdbId,
         title: input.title,
         year: input.year ?? null,
+        posterPath: input.posterPath || null,
+        hint: input.hint || null,
+        genre: input.genre || null,
         active: input.active ?? true,
         createdBy,
         updatedAt: new Date()
@@ -271,6 +293,30 @@ export class DrizzleAppStore implements AppStore {
     return mapAdminPuzzle(row);
   }
 
+  async createPuzzlesBulk(inputs: PuzzleAdminCreate[], createdBy: string): Promise<AdminPuzzle[]> {
+    const now = new Date();
+    const rows = await this.db
+      .insert(puzzles)
+      .values(
+        inputs.map((input) => ({
+          emojis: input.emojis,
+          tmdbId: input.tmdbId,
+          title: input.title,
+          year: input.year ?? null,
+          posterPath: input.posterPath || null,
+          hint: input.hint || null,
+          genre: input.genre || null,
+          active: input.active ?? true,
+          createdBy,
+          updatedAt: now
+        }))
+      )
+      .onConflictDoNothing({ target: puzzles.tmdbId })
+      .returning();
+
+    return rows.map(mapAdminPuzzle);
+  }
+
   async updatePuzzle(id: string, input: PuzzleAdminUpdate): Promise<AdminPuzzle | null> {
     const [row] = await this.db
       .update(puzzles)
@@ -279,6 +325,9 @@ export class DrizzleAppStore implements AppStore {
         ...(input.tmdbId !== undefined ? { tmdbId: input.tmdbId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.year !== undefined ? { year: input.year } : {}),
+        ...(input.posterPath !== undefined ? { posterPath: input.posterPath || null } : {}),
+        ...(input.hint !== undefined ? { hint: input.hint || null } : {}),
+        ...(input.genre !== undefined ? { genre: input.genre || null } : {}),
         ...(input.active !== undefined ? { active: input.active } : {}),
         updatedAt: new Date()
       })
@@ -309,6 +358,8 @@ export class DrizzleAppStore implements AppStore {
         status: "in_progress",
         totalScore: 0,
         currentIndex: 0,
+        remainingMs: GAME_CONSTANTS.GAME_DURATION_SECONDS * 1000,
+        timerStartedAt: firstStartedAt,
         startedAt: firstStartedAt
       })
       .returning();
@@ -328,6 +379,9 @@ export class DrizzleAppStore implements AppStore {
           tmdbId: puzzle.tmdbId,
           title: puzzle.title,
           year: puzzle.year,
+          posterPath: puzzle.posterPath ?? null,
+          hint: puzzle.hint ?? null,
+          genre: puzzle.genre ?? null,
           attemptsUsed: 0,
           status: index === 0 ? ("active" as const) : ("pending" as const),
           startedAt: index === 0 ? firstStartedAt : null,
@@ -374,6 +428,7 @@ export class DrizzleAppStore implements AppStore {
   async updateGameQuestion(
     questionId: string,
     patch: Partial<{
+      posterPath: string | null;
       attemptsUsed: number;
       status: StoredGameQuestion["status"];
       startedAt: Date | null;
@@ -401,6 +456,8 @@ export class DrizzleAppStore implements AppStore {
       status: StoredGame["status"];
       totalScore: number;
       currentIndex: number;
+      remainingMs: number;
+      timerStartedAt: Date | null;
       completedAt: Date | null;
     }>
   ): Promise<StoredGame> {
