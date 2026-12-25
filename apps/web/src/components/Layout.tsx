@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth.js";
 
 function TmdbLogo() {
@@ -37,8 +37,26 @@ export function Layout({
 }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
 
   const handleLogout = async () => {
+    setMenuOpen(false);
     await logout();
     navigate("/login");
   };
@@ -46,27 +64,71 @@ export function Layout({
   return (
     <div className="app-shell">
       <header className="topbar">
-        <NavLink to="/" className="brand">
-          <span>🎬</span>
-          <span>Emoji Movie Quiz</span>
-        </NavLink>
+        <div className="topbar-row">
+          <NavLink to="/" className="brand">
+            <span className="brand-icon" aria-hidden="true">
+              🎬
+            </span>
+            <span className="brand-text">Emoji Movie Quiz</span>
+          </NavLink>
 
-        {user && (
-          <nav className="nav-links" aria-label="Main navigation">
-            <NavLink to="/" end className="nav-link">
+          {user && (
+            <>
+              <nav className="nav-links desktop-nav" aria-label="Main navigation">
+                <NavLink to="/" end className="nav-link">
+                  Home
+                </NavLink>
+                <NavLink to="/leaderboard" className="nav-link">
+                  Leaderboard
+                </NavLink>
+                {user.role === "admin" && (
+                  <NavLink to="/admin" className="nav-link">
+                    Admin
+                  </NavLink>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleLogout}
+                >
+                  Sign out
+                </button>
+              </nav>
+
+              <button
+                type="button"
+                className={`nav-toggle${menuOpen ? " open" : ""}`}
+                aria-label={menuOpen ? "Close menu" : "Open menu"}
+                aria-expanded={menuOpen}
+                aria-controls="mobile-nav"
+                onClick={() => setMenuOpen((prev) => !prev)}
+              >
+                {menuOpen ? "✕" : "☰"}
+              </button>
+            </>
+          )}
+        </div>
+
+        {user && menuOpen && (
+          <nav
+            id="mobile-nav"
+            className="mobile-nav"
+            aria-label="Mobile navigation"
+          >
+            <NavLink to="/" end className="nav-link mobile-nav-link">
               Home
             </NavLink>
-            <NavLink to="/leaderboard" className="nav-link">
+            <NavLink to="/leaderboard" className="nav-link mobile-nav-link">
               Leaderboard
             </NavLink>
             {user.role === "admin" && (
-              <NavLink to="/admin" className="nav-link">
+              <NavLink to="/admin" className="nav-link mobile-nav-link">
                 Admin
               </NavLink>
             )}
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-block mobile-signout"
               onClick={handleLogout}
             >
               Sign out

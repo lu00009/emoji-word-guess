@@ -20,14 +20,17 @@ export function LoginPage() {
 
   return (
     <div className="stack" style={{ marginTop: "2.5rem" }}>
-      <div className="card stack" style={{ textAlign: "center", padding: "2rem 1.5rem" }}>
-        <div style={{ fontSize: "3.4rem" }} aria-hidden="true">
+      <div className="card stack" style={{ textAlign: "center", padding: "2.25rem 1.5rem" }}>
+        <div
+          className="emoji-stage"
+          style={{ padding: "1.25rem 1rem", fontSize: "2.8rem" }}
+          aria-hidden="true"
+        >
           🎬🍿✨
         </div>
-        <h1 className="title">Emoji Movie Quiz</h1>
+        <h1 className="title">Guess the film. Beat the clock.</h1>
         <p className="subtitle">
-          Guess 10 films from emoji clues. 3 tries and 30 seconds each. Faster
-          answers earn more points!
+          10 emoji puzzles · 3 tries per film · 180 seconds total play time.
         </p>
 
         {errorMessage && <div className="alert alert-error">{errorMessage}</div>}
