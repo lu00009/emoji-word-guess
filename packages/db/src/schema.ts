@@ -17,7 +17,8 @@ export const questionStatusEnum = pgEnum("question_status", [
   "active",
   "solved",
   "failed",
-  "timeout"
+  "timeout",
+  "skipped"
 ]);
 
 export const users = pgTable("users", {
@@ -57,6 +58,9 @@ export const puzzles = pgTable("puzzles", {
   tmdbId: integer("tmdb_id").notNull().unique(),
   title: text("title").notNull(),
   year: integer("year"),
+  posterPath: text("poster_path"),
+  hint: text("hint"),
+  genre: text("genre"),
   active: boolean("active").notNull().default(true),
   createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -73,6 +77,8 @@ export const games = pgTable(
     status: gameStatusEnum("status").notNull().default("in_progress"),
     totalScore: integer("total_score").notNull().default(0),
     currentIndex: integer("current_index").notNull().default(0),
+    remainingMs: integer("remaining_ms").notNull().default(180_000),
+    timerStartedAt: timestamp("timer_started_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true })
   },
@@ -95,6 +101,9 @@ export const gameQuestions = pgTable(
     tmdbId: integer("tmdb_id").notNull(),
     title: text("title").notNull(),
     year: integer("year"),
+    posterPath: text("poster_path"),
+    hint: text("hint"),
+    genre: text("genre"),
     attemptsUsed: integer("attempts_used").notNull().default(0),
     status: questionStatusEnum("status").notNull().default("pending"),
     startedAt: timestamp("started_at", { withTimezone: true }),

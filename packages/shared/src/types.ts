@@ -3,6 +3,7 @@ import type {
   AuthUserSchema,
   GuessRequestSchema,
   MovieOptionSchema,
+  PuzzleAdminBulkCreateSchema,
   PuzzleAdminCreateSchema,
   PuzzleAdminUpdateSchema,
   UserRoleSchema
@@ -14,19 +15,23 @@ export type MovieOption = z.infer<typeof MovieOptionSchema>;
 export type GuessRequest = z.infer<typeof GuessRequestSchema>;
 export type PuzzleAdminCreate = z.infer<typeof PuzzleAdminCreateSchema>;
 export type PuzzleAdminUpdate = z.infer<typeof PuzzleAdminUpdateSchema>;
+export type PuzzleAdminBulkCreate = z.infer<typeof PuzzleAdminBulkCreateSchema>;
 
 export interface RevealedAnswer {
   tmdbId: number;
   title: string;
   year: number | null;
+  posterPath: string | null;
 }
 
-export type QuestionStatus = "active" | "solved" | "failed" | "timeout";
+export type QuestionStatus = "active" | "solved" | "failed" | "timeout" | "skipped";
 
 export interface PublicGameQuestion {
   index: number;
   total: number;
   emojis: string;
+  hint: string | null;
+  genre: string | null;
   attemptsUsed: number;
   maxAttempts: number;
   remainingSeconds: number;
@@ -45,6 +50,10 @@ export interface GameSummary {
   totalQuestions: number;
   answeredCount: number;
   correctCount: number;
+  remainingSeconds: number;
+  durationSeconds: number;
+  timerRunning: boolean;
+  expiresAt: string | null;
   startedAt: string;
   completedAt: string | null;
 }
@@ -55,6 +64,8 @@ export interface GameStateResponse {
   questions: Array<{
     index: number;
     emojis: string;
+    hint: string | null;
+    genre: string | null;
     status: QuestionStatus;
     attemptsUsed: number;
     scoreAwarded: number;
@@ -68,6 +79,8 @@ export interface GuessResultResponse {
   attemptsUsed: number;
   attemptsRemaining: number;
   remainingSeconds: number;
+  gameRemainingSeconds: number;
+  gameExpiresAt: string | null;
   scoreAwarded: number;
   totalScore: number;
   answer?: RevealedAnswer;
@@ -101,7 +114,15 @@ export interface AdminPuzzle {
   tmdbId: number;
   title: string;
   year: number | null;
+  posterPath: string | null;
+  hint: string | null;
+  genre: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DiscoverMovieCandidate extends MovieOption {
+  overview: string;
+  alreadyAdded: boolean;
 }

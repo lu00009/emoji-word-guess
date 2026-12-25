@@ -30,6 +30,9 @@ export const PuzzleAdminCreateSchema = z.object({
   tmdbId: z.number().int().positive(),
   title: z.string().trim().min(1).max(200),
   year: z.number().int().min(1888).max(2100).nullable().optional(),
+  posterPath: z.string().trim().max(300).nullable().optional(),
+  hint: z.string().trim().max(120).nullable().optional(),
+  genre: z.string().trim().max(40).nullable().optional(),
   active: z.boolean().optional().default(true)
 });
 
@@ -37,6 +40,10 @@ export const PuzzleAdminUpdateSchema = PuzzleAdminCreateSchema.partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one field must be provided" }
 );
+
+export const PuzzleAdminBulkCreateSchema = z.object({
+  puzzles: z.array(PuzzleAdminCreateSchema).min(1).max(50)
+});
 
 export const UuidParamSchema = z.object({
   id: z.string().uuid()
@@ -46,6 +53,7 @@ export const GAME_CONSTANTS = {
   QUESTIONS_PER_GAME: 10,
   MAX_TRIES_PER_QUESTION: 3,
   SECONDS_PER_QUESTION: 30,
+  GAME_DURATION_SECONDS: 180,
   BASE_CORRECT_POINTS: 100,
   POINTS_PER_SECOND_LEFT: 3,
   LEADERBOARD_CACHE_TTL_SECONDS: 60
