@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import type { GameStateResponse } from "@emoji-movie-quiz/shared";
+import { MoviePosterThumb } from "../components/MoviePosterThumb.js";
 import { apiRequest } from "../lib/api.js";
 
 export function ResultsPage() {
@@ -41,6 +42,8 @@ export function ResultsPage() {
     return <div className="card">Loading results…</div>;
   }
 
+  const skippedCount = state.questions.filter((q) => q.status === "skipped").length;
+
   return (
     <div className="stack">
       <div className="card stack">
@@ -51,7 +54,7 @@ export function ResultsPage() {
           <h1 className="title">Final Score: {state.game.score} pts</h1>
           <p className="subtitle">
             You solved {state.game.correctCount} out of {state.game.totalQuestions}{" "}
-            films.
+            films{skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}.
           </p>
         </div>
 
@@ -90,14 +93,29 @@ export function ResultsPage() {
                   <td>{q.index + 1}</td>
                   <td style={{ fontSize: "1.3rem" }}>{q.emojis}</td>
                   <td>
-                    {q.answer
-                      ? `${q.answer.title}${q.answer.year ? ` (${q.answer.year})` : ""}`
-                      : "—"}
+                    {q.answer ? (
+                      <div className="row" style={{ gap: "0.55rem", flexWrap: "nowrap" }}>
+                        <MoviePosterThumb
+                          posterPath={q.answer.posterPath}
+                          alt={q.answer.title}
+                        />
+                        <span>
+                          {q.answer.title}
+                          {q.answer.year ? ` (${q.answer.year})` : ""}
+                        </span>
+                      </div>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td>
                     <span
                       className={`badge ${
-                        q.status === "solved" ? "badge-hit" : "badge-miss"
+                        q.status === "solved"
+                          ? "badge-hit"
+                          : q.status === "skipped"
+                            ? "badge-skipped"
+                            : "badge-miss"
                       }`}
                     >
                       {q.status}

@@ -58,28 +58,49 @@ export function HomePage() {
           <div>
             <h1 className="title">Welcome, {user?.name ?? "Player"}</h1>
             <p className="subtitle">
-              10 random films · 3 tries · 30 seconds per clue
+              10 random films · 3 tries each · 180 seconds total play time
             </p>
           </div>
           {user?.role === "admin" && <span className="badge badge-admin">Admin</span>}
         </div>
 
+        <div className="section-label">Game Rules</div>
         <div className="stats-grid">
-          <div className="stat-box">
-            <div className="stat-label">Puzzles</div>
-            <div className="stat-value">10</div>
+          <div className="stat-box tone-slate">
+            <div className="stat-top">
+              <span className="stat-icon" aria-hidden="true">
+                🎞️
+              </span>
+              <span className="stat-value">10</span>
+            </div>
+            <div className="stat-label">Puzzles per Game</div>
           </div>
-          <div className="stat-box">
-            <div className="stat-label">Tries</div>
-            <div className="stat-value">3</div>
+          <div className="stat-box tone-green">
+            <div className="stat-top">
+              <span className="stat-icon" aria-hidden="true">
+                ⚡
+              </span>
+              <span className="stat-value">3</span>
+            </div>
+            <div className="stat-label">Tries per Film</div>
           </div>
-          <div className="stat-box">
-            <div className="stat-label">Base Pts</div>
-            <div className="stat-value">100</div>
+          <div className="stat-box tone-butter">
+            <div className="stat-top">
+              <span className="stat-icon" aria-hidden="true">
+                ⏱️
+              </span>
+              <span className="stat-value">180s</span>
+            </div>
+            <div className="stat-label">Total Play Timer</div>
           </div>
-          <div className="stat-box">
+          <div className="stat-box tone-lime">
+            <div className="stat-top">
+              <span className="stat-icon" aria-hidden="true">
+                🏆
+              </span>
+              <span className="stat-value">+3/s</span>
+            </div>
             <div className="stat-label">Speed Bonus</div>
-            <div className="stat-value">+3/s</div>
           </div>
         </div>
 

@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { LeaderboardResponse } from "@emoji-movie-quiz/shared";
-import { apiRequestWithHeaders } from "../lib/api.js";
+import { apiRequest } from "../lib/api.js";
 
 export function LeaderboardPage() {
   const [data, setData] = useState<LeaderboardResponse | null>(null);
-  const [xCacheHeader, setXCacheHeader] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -12,11 +11,8 @@ export function LeaderboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequestWithHeaders<LeaderboardResponse>(
-        "/api/leaderboard"
-      );
-      setData(res.data);
-      setXCacheHeader(res.headers.get("X-Cache") ?? res.data.cache.status);
+      const res = await apiRequest<LeaderboardResponse>("/api/leaderboard");
+      setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load leaderboard");
     } finally {
@@ -28,15 +24,13 @@ export function LeaderboardPage() {
     void loadLeaderboard();
   }, [loadLeaderboard]);
 
-  const cacheStatus = xCacheHeader ?? data?.cache.status ?? "MISS";
-
   return (
     <div className="stack">
       <div className="card stack">
         <div className="row-between">
           <div>
             <h1 className="title">Leaderboard</h1>
-            <p className="subtitle">Best score per player (cached for 60s)</p>
+            <p className="subtitle">Top players ranked by best score</p>
           </div>
           <button
             type="button"
@@ -47,31 +41,6 @@ export function LeaderboardPage() {
             {loading ? "Refreshing…" : "Refresh"}
           </button>
         </div>
-
-        {data && (
-          <div className="stats-grid">
-            <div className="stat-box">
-              <div className="stat-label">X-Cache</div>
-              <div className="stat-value">
-                <span
-                  className={`badge ${
-                    cacheStatus === "HIT" ? "badge-hit" : "badge-miss"
-                  }`}
-                >
-                  {cacheStatus}
-                </span>
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">Cache Hits</div>
-              <div className="stat-value">{data.cache.hits}</div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">Cache Misses</div>
-              <div className="stat-value">{data.cache.misses}</div>
-            </div>
-          </div>
-        )}
 
         {error && <div className="alert alert-error">{error}</div>}
 
